@@ -1,0 +1,36 @@
+# DeepSeek-V4.1-Flash on Atlas 800I A3 (910C: 8 physical cards = 16 logical Dies)
+# Target: 128K/1K, W4A8C16, Single-Node 1P1D, TPOT < 20ms, Decode Output >= 14,000 tok/s
+model:
+  name: "DeepSeek-V4.1-Flash"
+  model_path: "/models/DeepSeek-V4.1-Flash-W4A8"
+  architecture: "CED (20-layer Causal Encoder + 20-layer Decoder) + MLA + CSA2 + Engram"
+  backbone_params_b: 552.0
+  decoder_active_weights_b: 276.0   # Decoder-half weights resident on D (or 552B if full backbone on D)
+  engram_params_b: 196.0            # Offloaded to Host DDR5 DRAM (O(1) async prefetch)
+  prefill_active_params_b: 8.0
+  decode_active_params_b: 16.0
+  num_layers_total: 40
+  num_encoder_layers: 20
+  num_decoder_layers: 20
+  quantization: "W4A8C16"
+  csa2_c16_kv_bytes_per_token: 2048  # ~2 KB/tok in C16 under CED+MLA+CSA2 (~0.25 GB per 128K req)
+  csa2_sparse_read_tokens_per_step: 4096
+
+hardware:
+  name: "Atlas_800I_A3_910C_8Card_16Die"
+  soc_version: "Ascend910_9391"
+  physical_cards: 8
+  logical_dies: 16
+  hbm_per_die_gb: 64.0
+  hbm_bw_per_die_gbps: 1600.0
+  cube_a8_tops_per_die: 752.0
+  cube_fp16_tflops_per_die: 376.0
+  ub_d2d_bw_gbps: 784.0
+  host_ddr5_gb: 1536.0
+
+sla:
+  input_len: 131072
+  output_len: 1024
+  target_tpot_ms: 20.0
+  target_decode_throughput_tok_s: 14000.0
+  prefix_cache_hit_rate: 0.85

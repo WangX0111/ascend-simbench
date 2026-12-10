@@ -1,0 +1,216 @@
+# Realistic Scenario: Qwen2.5-72B Decode Serving on Atlas A3 (4-Die TP4)
+# Deliberately reproduces 4 classic production bottlenecks:
+#   1. Eager mode Hostbound bubbles caused by fragmented small AIV ops
+#   2. HCCL HOST micro-task expansion causing extra Host launch & SQ pressure
+#   3. Memory-bound MatMul (matmul_gate_up) & PagedAttention
+#   4. Unoverlapped TP AllReduce exposed on the critical path
+name: "Scenario-Qwen72B-Decode-Serving"
+mode: "inference"
+model_family: "LLM-Decode-Serving"
+num_layers_simulated: 4
+batch_size: 48
+seq_len: 1
+kv_len: 8192
+tp_size: 4
+pp_size: 1
+ep_size: 1
+dp_size: 1
+micro_batches: 1
+graph_mode: "eager"
+hccl_overlap: false
+
+ops:
+  - op_id: "cast_fp16_in"
+    op_type: "Cast"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    flops: 393216
+    bytes_read: 786432
+    bytes_write: 786432
+    host_prep_us: 9.5
+    deps: []
+
+  - op_id: "input_rmsnorm"
+    op_type: "RMSNorm"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    flops: 2359296
+    bytes_read: 802816
+    bytes_write: 786432
+    host_prep_us: 10.2
+    deps: ["cast_fp16_in"]
+
+  - op_id: "qkv_dynamic_quant"
+    op_type: "DynamicQuant"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    flops: 1572864
+    bytes_read: 786432
+    bytes_write: 393216
+    host_prep_us: 10.8
+    deps: ["input_rmsnorm"]
+
+  - op_id: "matmul_qkv_proj"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[48, 8192], [8192, 2560]]
+    output_shapes: [[48, 2560]]
+    dtype: "FP16"
+    flops: 2013265920
+    bytes_read: 42729472
+    bytes_write: 245760
+    host_prep_us: 7.0
+    deps: ["qkv_dynamic_quant"]
+
+  - op_id: "rope_q"
+    op_type: "RotaryPositionEmbedding"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 2048]]
+    output_shapes: [[48, 2048]]
+    dtype: "FP16"
+    flops: 786432
+    bytes_read: 393216
+    bytes_write: 196608
+    host_prep_us: 11.0
+    deps: ["matmul_qkv_proj"]
+
+  - op_id: "kv_cache_update"
+    op_type: "ReshapeAndCache"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 512]]
+    output_shapes: [[48, 512]]
+    dtype: "FP16"
+    flops: 98304
+    bytes_read: 98304
+    bytes_write: 98304
+    host_prep_us: 10.5
+    deps: ["rope_q"]
+
+  - op_id: "paged_attention_8k"
+    op_type: "PagedAttention"
+    engine: "MIX"
+    stream_id: 0
+    input_shapes: [[48, 16, 128], [48, 8192, 2, 128]]
+    output_shapes: [[48, 16, 128]]
+    dtype: "FP16"
+    flops: 6442450944
+    bytes_read: 402653184
+    bytes_write: 196608
+    host_prep_us: 8.0
+    deps: ["kv_cache_update"]
+
+  - op_id: "matmul_o_proj"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[48, 2048], [2048, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    flops: 1610612736
+    bytes_read: 33947648
+    bytes_write: 786432
+    host_prep_us: 7.0
+    deps: ["paged_attention_8k"]
+
+  - op_id: "tp_allreduce_attn"
+    op_type: "HCCLAllReduce"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[48, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    comm_bytes: 786432
+    comm_group_size: 4
+    comm_scope: "scale_up"
+    host_prep_us: 13.5
+    deps: ["matmul_o_proj"]
+
+  - op_id: "residual_add_1"
+    op_type: "Add"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 8192], [48, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    flops: 393216
+    bytes_read: 1572864
+    bytes_write: 786432
+    host_prep_us: 9.8
+    deps: ["tp_allreduce_attn"]
+
+  - op_id: "post_attn_rmsnorm"
+    op_type: "RMSNorm"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    flops: 2359296
+    bytes_read: 802816
+    bytes_write: 786432
+    host_prep_us: 10.2
+    deps: ["residual_add_1"]
+
+  - op_id: "matmul_gate_up"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[48, 8192], [8192, 14848]]
+    output_shapes: [[48, 14848]]
+    dtype: "FP16"
+    flops: 11676942336
+    bytes_read: 244580352
+    bytes_write: 1425408
+    host_prep_us: 7.2
+    deps: ["post_attn_rmsnorm"]
+
+  - op_id: "swiglu_act"
+    op_type: "SwiGLU"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[48, 14848]]
+    output_shapes: [[48, 7424]]
+    dtype: "FP16"
+    flops: 2850816
+    bytes_read: 1425408
+    bytes_write: 712704
+    host_prep_us: 10.4
+    deps: ["matmul_gate_up"]
+
+  - op_id: "matmul_down_proj"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[48, 7424], [7424, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    flops: 5838471168
+    bytes_read: 122503168
+    bytes_write: 786432
+    host_prep_us: 7.0
+    deps: ["swiglu_act"]
+
+  - op_id: "tp_allreduce_mlp"
+    op_type: "HCCLAllReduce"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[48, 8192]]
+    output_shapes: [[48, 8192]]
+    dtype: "FP16"
+    comm_bytes: 786432
+    comm_group_size: 4
+    comm_scope: "scale_up"
+    host_prep_us: 13.5
+    deps: ["matmul_down_proj"]

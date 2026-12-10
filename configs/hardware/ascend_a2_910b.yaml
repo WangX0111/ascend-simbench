@@ -1,0 +1,27 @@
+# Atlas A2 (Ascend 910B) Reference Hardware Profile
+name: "Atlas_A2_910B"
+soc_version: "Ascend910B3"
+generation: "A2"
+num_dies: 1
+aic_count: 20
+aiv_count: 40
+cube_tflops_fp16: 313.0
+cube_tflops_fp8: 626.0
+vec_tflops_fp16: 39.0
+freq_ghz: 1.80
+hbm_capacity_gb: 64.0
+hbm_bw_gbps: 1600.0
+l2_cache_mb: 192.0
+ub_size_kb: 192.0
+l1_size_kb: 512.0
+intra_die_bw_gbps: 1600.0
+inter_die_bw_gbps: 0.0
+scale_up_bw_gbps: 392.0
+scale_out_bw_gbps: 200.0
+sq_depth: 512
+host_launch_overhead_us: 6.5
+stars_dispatch_overhead_us: 1.8
+notify_sync_overhead_us: 2.2
+hccl_expansion_mode: "HOST"
+hccl_host_microtasks_per_comm: 14
+hccl_aiv_microtasks_per_comm: 2

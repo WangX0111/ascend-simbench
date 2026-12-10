@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# AscendForge local runtime & generated demo artifacts
+.ascendforge/
+*.db
+*.db-journal
+*.jsonl
+scenarios/*/workspace_out/
+scenarios/*/output/*
+!scenarios/deepseek_v41_flash_a3_14k/output/launch_dsv41_flash_a3_1p1d_14k.sh
+!scenarios/deepseek_v41_flash_a3_14k/output/bench_dsv41_flash_14k_sla.sh
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

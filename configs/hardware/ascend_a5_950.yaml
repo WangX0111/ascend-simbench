@@ -1,0 +1,29 @@
+# Atlas A5 (Ascend 950 Series) Parameterized What-If Hardware Profile
+# Note: Parameters represent forward-looking / configurable what-if specs and can be
+# calibrated against official CANN A5 hardware profiles or real msprof traces.
+name: "Atlas_A5_950"
+soc_version: "Ascend950PR_9599"
+generation: "A5"
+num_dies: 2
+aic_count: 64
+aiv_count: 128
+cube_tflops_fp16: 1280.0
+cube_tflops_fp8: 2560.0
+vec_tflops_fp16: 192.0
+freq_ghz: 2.00
+hbm_capacity_gb: 192.0
+hbm_bw_gbps: 4800.0
+l2_cache_mb: 512.0
+ub_size_kb: 256.0
+l1_size_kb: 1024.0
+intra_die_bw_gbps: 4800.0
+inter_die_bw_gbps: 1600.0
+scale_up_bw_gbps: 1600.0
+scale_out_bw_gbps: 800.0
+sq_depth: 2048
+host_launch_overhead_us: 4.0
+stars_dispatch_overhead_us: 0.9
+notify_sync_overhead_us: 1.1
+hccl_expansion_mode: "AIV"
+hccl_host_microtasks_per_comm: 16
+hccl_aiv_microtasks_per_comm: 1

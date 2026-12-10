@@ -1,0 +1,172 @@
+# Demo LLM Ultra-Scale Training Workload (SimAI-Ascend / STARS DES compatible)
+name: "DeepSeek-MoE-Train-TP4-EP8-PP4"
+mode: "training"
+model_family: "LLM-MoE-Training"
+num_layers_simulated: 1
+batch_size: 2
+seq_len: 4096
+kv_len: 4096
+tp_size: 4
+pp_size: 4
+ep_size: 8
+dp_size: 4
+micro_batches: 8
+graph_mode: "graph"
+hccl_overlap: true
+
+ops:
+  - op_id: "fwd_rmsnorm_1"
+    op_type: "RMSNorm"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[8192, 5120]]
+    output_shapes: [[8192, 5120]]
+    dtype: "BF16"
+    flops: 251658240
+    bytes_read: 83896320
+    bytes_write: 83886080
+    host_prep_us: 3.0
+    deps: []
+
+  - op_id: "fwd_mla_qkv_gemm"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[8192, 5120], [5120, 6144]]
+    output_shapes: [[8192, 6144]]
+    dtype: "BF16"
+    flops: 515396075520
+    bytes_read: 146800640
+    bytes_write: 100663296
+    host_prep_us: 3.2
+    deps: ["fwd_rmsnorm_1"]
+
+  - op_id: "fwd_flash_attention"
+    op_type: "FlashAttentionScore"
+    engine: "MIX"
+    stream_id: 0
+    input_shapes: [[2, 32, 4096, 128]]
+    output_shapes: [[2, 32, 4096, 128]]
+    dtype: "BF16"
+    flops: 549755813888
+    bytes_read: 201326592
+    bytes_write: 67108864
+    host_prep_us: 3.5
+    deps: ["fwd_mla_qkv_gemm"]
+
+  - op_id: "fwd_o_proj_gemm"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[8192, 4096], [4096, 5120]]
+    output_shapes: [[8192, 5120]]
+    dtype: "BF16"
+    flops: 343597383680
+    bytes_read: 109051904
+    bytes_write: 83886080
+    host_prep_us: 3.0
+    deps: ["fwd_flash_attention"]
+
+  - op_id: "fwd_tp_reducescatter"
+    op_type: "HCCLReduceScatter"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[8192, 5120]]
+    output_shapes: [[2048, 5120]]
+    dtype: "BF16"
+    comm_bytes: 83886080
+    comm_group_size: 4
+    comm_scope: "scale_up"
+    host_prep_us: 5.0
+    deps: ["fwd_o_proj_gemm"]
+
+  - op_id: "fwd_moe_dispatch_a2a"
+    op_type: "HCCLAlltoAllV"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[8192, 5120]]
+    output_shapes: [[8192, 5120]]
+    dtype: "BF16"
+    comm_bytes: 167772160
+    comm_group_size: 8
+    comm_scope: "scale_out"
+    host_prep_us: 6.5
+    deps: ["fwd_tp_reducescatter"]
+
+  - op_id: "fwd_moe_grouped_matmul"
+    op_type: "GroupedMatmul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[8192, 5120], [8, 5120, 3072]]
+    output_shapes: [[8192, 3072]]
+    dtype: "BF16"
+    flops: 687194767360
+    bytes_read: 335544320
+    bytes_write: 50331648
+    host_prep_us: 4.5
+    deps: ["fwd_moe_dispatch_a2a"]
+
+  - op_id: "fwd_moe_combine_a2a"
+    op_type: "HCCLAlltoAllV"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[8192, 5120]]
+    output_shapes: [[8192, 5120]]
+    dtype: "BF16"
+    comm_bytes: 167772160
+    comm_group_size: 8
+    comm_scope: "scale_out"
+    host_prep_us: 6.5
+    deps: ["fwd_moe_grouped_matmul"]
+
+  - op_id: "bwd_moe_grouped_matmul"
+    op_type: "GroupedMatmulGrad"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[8192, 3072], [8, 3072, 5120]]
+    output_shapes: [[8192, 5120]]
+    dtype: "BF16"
+    flops: 1374389534720
+    bytes_read: 587202560
+    bytes_write: 335544320
+    host_prep_us: 4.5
+    deps: ["fwd_moe_combine_a2a"]
+
+  - op_id: "bwd_dp_allreduce_overlap"
+    op_type: "HCCLAllReduce"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[8, 5120, 3072]]
+    output_shapes: [[8, 5120, 3072]]
+    dtype: "BF16"
+    comm_bytes: 251658240
+    comm_group_size: 4
+    comm_scope: "scale_out"
+    host_prep_us: 5.5
+    deps: ["fwd_moe_combine_a2a"]
+
+  - op_id: "bwd_flash_attention"
+    op_type: "FlashAttentionScoreGrad"
+    engine: "MIX"
+    stream_id: 0
+    input_shapes: [[2, 32, 4096, 128]]
+    output_shapes: [[2, 32, 4096, 128]]
+    dtype: "BF16"
+    flops: 1374389534720
+    bytes_read: 469762048
+    bytes_write: 201326592
+    host_prep_us: 4.0
+    deps: ["bwd_moe_grouped_matmul"]
+
+  - op_id: "bwd_pp_p2p_send"
+    op_type: "HCCLSend"
+    engine: "HCCL"
+    stream_id: 2
+    input_shapes: [[8192, 5120]]
+    output_shapes: [[8192, 5120]]
+    dtype: "BF16"
+    comm_bytes: 83886080
+    comm_group_size: 2
+    comm_scope: "scale_out"
+    host_prep_us: 3.5
+    deps: ["bwd_flash_attention", "bwd_dp_allreduce_overlap"]

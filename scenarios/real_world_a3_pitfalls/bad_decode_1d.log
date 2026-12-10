@@ -1,0 +1,4 @@
+[2026-12-10 09:12:01] INFO: Starting SGLang Ascend decode worker on 910C
+[2026-12-10 09:14:22] WARN: aclnnMoeDistributeDispatchV4 failed on rank 4, fallback to ALLGATHER path
+[2026-12-10 09:15:10] WARN: cudagraph capture miss for bs=192 (MTP draft=3), fallback to eager mode
+[2026-12-10 09:16:04] WARN: Decode HBM KV threshold reached; evict KV cache and trigger recalculation for req_882

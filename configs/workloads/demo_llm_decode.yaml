@@ -1,0 +1,185 @@
+# Demo LLM Inference Decode Layer Workload (msmodeling / STARS DES compatible)
+name: "Qwen2.5-72B-Decode-TP4"
+mode: "inference"
+model_family: "LLM-Decode"
+num_layers_simulated: 2
+batch_size: 32
+seq_len: 1
+kv_len: 4096
+tp_size: 4
+pp_size: 1
+ep_size: 1
+dp_size: 1
+micro_batches: 1
+graph_mode: "eager"
+hccl_overlap: false
+
+ops:
+  - op_id: "input_rmsnorm"
+    op_type: "RMSNorm"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[32, 8192]]
+    output_shapes: [[32, 8192]]
+    dtype: "FP16"
+    flops: 1572864
+    bytes_read: 540672
+    bytes_write: 524288
+    host_prep_us: 7.5
+    deps: []
+
+  - op_id: "qkv_quant"
+    op_type: "DynamicQuant"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[32, 8192]]
+    output_shapes: [[32, 8192]]
+    dtype: "FP16"
+    flops: 1048576
+    bytes_read: 524288
+    bytes_write: 262144
+    host_prep_us: 8.2
+    deps: ["input_rmsnorm"]
+
+  - op_id: "matmul_qkv_proj"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[32, 8192], [8192, 2560]]
+    output_shapes: [[32, 2560]]
+    dtype: "FP16"
+    flops: 1342177280
+    bytes_read: 42467328
+    bytes_write: 163840
+    host_prep_us: 6.0
+    deps: ["qkv_quant"]
+
+  - op_id: "rope_emb"
+    op_type: "RotaryPositionEmbedding"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[32, 2048]]
+    output_shapes: [[32, 2048]]
+    dtype: "FP16"
+    flops: 524288
+    bytes_read: 262144
+    bytes_write: 131072
+    host_prep_us: 9.0
+    deps: ["matmul_qkv_proj"]
+
+  - op_id: "kv_cache_scatter"
+    op_type: "ReshapeAndCache"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[32, 512]]
+    output_shapes: [[32, 512]]
+    dtype: "FP16"
+    flops: 65536
+    bytes_read: 65536
+    bytes_write: 65536
+    host_prep_us: 8.8
+    deps: ["rope_emb"]
+
+  - op_id: "paged_attention"
+    op_type: "PagedAttention"
+    engine: "MIX"
+    stream_id: 0
+    input_shapes: [[32, 16, 128], [32, 4096, 2, 128]]
+    output_shapes: [[32, 16, 128]]
+    dtype: "FP16"
+    flops: 2147483648
+    bytes_read: 134217728
+    bytes_write: 131072
+    host_prep_us: 7.0
+    deps: ["kv_cache_scatter"]
+
+  - op_id: "matmul_o_proj"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[32, 2048], [2048, 8192]]
+    output_shapes: [[32, 8192]]
+    dtype: "FP16"
+    flops: 1073741824
+    bytes_read: 33816576
+    bytes_write: 524288
+    host_prep_us: 6.0
+    deps: ["paged_attention"]
+
+  - op_id: "tp_allreduce_attn"
+    op_type: "HCCLAllReduce"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[32, 8192]]
+    output_shapes: [[32, 8192]]
+    dtype: "FP16"
+    comm_bytes: 524288
+    comm_group_size: 4
+    comm_scope: "scale_up"
+    host_prep_us: 12.0
+    deps: ["matmul_o_proj"]
+
+  - op_id: "post_attn_add_rmsnorm"
+    op_type: "AddRMSNorm"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[32, 8192], [32, 8192]]
+    output_shapes: [[32, 8192]]
+    dtype: "FP16"
+    flops: 2097152
+    bytes_read: 1064960
+    bytes_write: 524288
+    host_prep_us: 7.8
+    deps: ["tp_allreduce_attn"]
+
+  - op_id: "matmul_gate_up"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[32, 8192], [8192, 14848]]
+    output_shapes: [[32, 14848]]
+    dtype: "FP16"
+    flops: 7784628224
+    bytes_read: 243793920
+    bytes_write: 950272
+    host_prep_us: 6.5
+    deps: ["post_attn_add_rmsnorm"]
+
+  - op_id: "swiglu_act"
+    op_type: "SwiGLU"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[32, 14848]]
+    output_shapes: [[32, 7424]]
+    dtype: "FP16"
+    flops: 1900544
+    bytes_read: 950272
+    bytes_write: 475136
+    host_prep_us: 8.5
+    deps: ["matmul_gate_up"]
+
+  - op_id: "matmul_down_proj"
+    op_type: "MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[32, 7424], [7424, 8192]]
+    output_shapes: [[32, 8192]]
+    dtype: "FP16"
+    flops: 3892314112
+    bytes_read: 122109952
+    bytes_write: 524288
+    host_prep_us: 6.0
+    deps: ["swiglu_act"]
+
+  - op_id: "tp_allreduce_mlp"
+    op_type: "HCCLAllReduce"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[32, 8192]]
+    output_shapes: [[32, 8192]]
+    dtype: "FP16"
+    comm_bytes: 524288
+    comm_group_size: 4
+    comm_scope: "scale_up"
+    host_prep_us: 12.0
+    deps: ["matmul_down_proj"]

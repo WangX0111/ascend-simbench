@@ -1,0 +1,16 @@
+Op Name,OP Type,Task Duration(us),Task Wait Time(us)
+cast_fp16_in,Cast,4.1,2.8
+input_rmsnorm,RMSNorm,4.4,3.1
+qkv_dynamic_quant,DynamicQuant,4.2,3.0
+matmul_qkv_proj,MatMul,22.8,2.1
+rope_q,RotaryPositionEmbedding,4.0,3.2
+kv_cache_update,ReshapeAndCache,3.9,3.5
+paged_attention_8k,PagedAttention,208.5,2.0
+matmul_o_proj,MatMul,18.4,1.9
+tp_allreduce_attn,HCCLAllReduce,23.6,3.8
+residual_add_1,Add,4.3,2.9
+post_attn_rmsnorm,RMSNorm,4.5,3.0
+matmul_gate_up,MatMul,131.4,1.8
+swiglu_act,SwiGLU,4.6,2.7
+matmul_down_proj,MatMul,66.2,1.9
+tp_allreduce_mlp,HCCLAllReduce,23.8,3.6

@@ -1,0 +1,162 @@
+# DeepSeek-V4.1-Flash Decode Step Workload (Atlas 800I A3 910C, 12-Die D, W4A8C16, B=260, 128K CSA2)
+name: "DeepSeek-V4.1-Flash-Decode-12Die-B260"
+mode: "inference"
+model_family: "CED-MLA-CSA2-MoE-Decode"
+num_layers_simulated: 2
+batch_size: 260
+seq_len: 1
+kv_len: 131072
+tp_size: 1
+pp_size: 1
+ep_size: 12
+dp_size: 12
+micro_batches: 1
+graph_mode: "eager"
+hccl_overlap: false
+
+ops:
+  - op_id: "engram_async_prefetch"
+    op_type: "EngramLookup"
+    engine: "SDMA"
+    stream_id: 2
+    input_shapes: [[260, 128]]
+    output_shapes: [[260, 5120]]
+    dtype: "BF16"
+    flops: 0
+    bytes_read: 2662400
+    bytes_write: 2662400
+    comm_bytes: 2662400
+    comm_group_size: 1
+    comm_scope: "scale_up"
+    host_prep_us: 6.0
+    deps: []
+
+  - op_id: "input_rmsnorm"
+    op_type: "RMSNorm"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[260, 5120]]
+    output_shapes: [[260, 5120]]
+    dtype: "BF16"
+    flops: 7987200
+    bytes_read: 2672640
+    bytes_write: 2662400
+    host_prep_us: 8.5
+    deps: []
+
+  - op_id: "csa2_lightning_indexer"
+    op_type: "LightningIndexer"
+    engine: "MIX"
+    stream_id: 0
+    input_shapes: [[260, 131072]]
+    output_shapes: [[260, 4096]]
+    dtype: "FP16"
+    flops: 1200000000
+    bytes_read: 96000000
+    bytes_write: 4259840
+    host_prep_us: 9.0
+    deps: ["input_rmsnorm"]
+
+  - op_id: "flash_mla_csa2_decode"
+    op_type: "FlashMLACSA2"
+    engine: "MIX"
+    stream_id: 0
+    input_shapes: [[260, 64, 576], [260, 4096, 576]]
+    output_shapes: [[260, 64, 512]]
+    dtype: "BF16"
+    flops: 3600000000
+    bytes_read: 220000000
+    bytes_write: 17039360
+    host_prep_us: 8.0
+    deps: ["csa2_lightning_indexer"]
+
+  - op_id: "o_proj_w4a8"
+    op_type: "W4A8MatMul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[260, 8192], [8192, 5120]]
+    output_shapes: [[260, 5120]]
+    dtype: "W4A8"
+    flops: 21810380800
+    bytes_read: 26000000
+    bytes_write: 2662400
+    host_prep_us: 7.0
+    deps: ["flash_mla_csa2_decode", "engram_async_prefetch"]
+
+  - op_id: "moe_router_gate"
+    op_type: "TopKRouter"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[260, 5120]]
+    output_shapes: [[260, 8]]
+    dtype: "BF16"
+    flops: 16000000
+    bytes_read: 4200000
+    bytes_write: 16640
+    host_prep_us: 8.5
+    deps: ["o_proj_w4a8"]
+
+  - op_id: "moe_ep_dispatch_a2a"
+    op_type: "HCCLAlltoAllV"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[260, 5120]]
+    output_shapes: [[260, 5120]]
+    dtype: "BF16"
+    comm_bytes: 21299200
+    comm_group_size: 12
+    comm_scope: "scale_up"
+    host_prep_us: 14.0
+    deps: ["moe_router_gate"]
+
+  - op_id: "moe_grouped_matmul_w4a8"
+    op_type: "W4A8GroupedMatmul"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[2080, 5120], [22, 5120, 2048]]
+    output_shapes: [[2080, 2048]]
+    dtype: "W4A8"
+    flops: 96000000000
+    bytes_read: 420000000
+    bytes_write: 17039360
+    host_prep_us: 7.5
+    deps: ["moe_ep_dispatch_a2a"]
+
+  - op_id: "moe_swiglu_quant"
+    op_type: "SwiGLUDynamicQuant"
+    engine: "AIV"
+    stream_id: 0
+    input_shapes: [[2080, 2048]]
+    output_shapes: [[2080, 1024]]
+    dtype: "BF16"
+    flops: 42598400
+    bytes_read: 17039360
+    bytes_write: 4259840
+    host_prep_us: 8.8
+    deps: ["moe_grouped_matmul_w4a8"]
+
+  - op_id: "moe_ep_combine_a2a"
+    op_type: "HCCLAlltoAllV"
+    engine: "HCCL"
+    stream_id: 1
+    input_shapes: [[260, 5120]]
+    output_shapes: [[260, 5120]]
+    dtype: "BF16"
+    comm_bytes: 21299200
+    comm_group_size: 12
+    comm_scope: "scale_up"
+    host_prep_us: 14.0
+    deps: ["moe_swiglu_quant"]
+
+  - op_id: "mtp_nextn_head"
+    op_type: "MTPDraftHead"
+    engine: "AIC"
+    stream_id: 0
+    input_shapes: [[260, 5120], [5120, 5120]]
+    output_shapes: [[260, 5120]]
+    dtype: "W4A8"
+    flops: 13631488000
+    bytes_read: 18000000
+    bytes_write: 2662400
+    host_prep_us: 7.0
+    deps: ["moe_ep_combine_a2a"]

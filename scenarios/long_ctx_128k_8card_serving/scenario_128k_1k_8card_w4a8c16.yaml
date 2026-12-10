@@ -1,0 +1,26 @@
+# Scenario: 128K Input / 1K Output Long-Context Serving on 8-Card Atlas A3
+# Quantization: W4A8C16 (4-bit Weights, 8-bit Activations, FP16/BF16 KV Cache)
+name: "LongCtx-128K-1K-8Card-W4A8C16"
+model_name: "Qwen2.5-72B-Instruct"
+model_path: "/models/Qwen2.5-72B-Instruct-W4A8"
+params_b: 72.0
+active_params_b: 72.0
+num_layers: 80
+hidden_size: 8192
+num_q_heads: 64
+num_kv_heads: 8
+head_dim: 128
+intermediate_size: 29568
+quantization: "W4A8C16"
+total_cards: 8
+input_len: 131072
+output_len: 1024
+prefix_cache_hit_rate: 0.75
+target_ttft_ms: 6000.0
+target_tpot_ms: 40.0
+target_concurrency: 12
+mem_fraction_static: 0.85
+host_kv_pool_gb: 1024.0
+kv_pool_bw_gbps: 140.0
+pd_transfer_bw_gbps: 360.0
+frameworks: ["sglang", "vllm-ascend", "mindie"]
