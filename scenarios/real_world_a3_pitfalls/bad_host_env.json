@@ -1,0 +1,18 @@
+{
+  "os_platform": "linux",
+  "irqbalance_active": true,
+  "irq_cpu_collision_detected": true,
+  "irq_details": "IRQ 182: sq_send_trigger_irq (CPU 12); IRQ 183: cq_update_irq (CPU 12)",
+  "numa_nodes": 4,
+  "host_ram_total_gb": 1536.0,
+  "host_ram_available_gb": 240.0,
+  "dev_shm_gb": 16.0,
+  "ulimit_nofile": 65536,
+  "cann_version": "CANN-8.0.RC3",
+  "hdk_driver_version": "24.1.RC3",
+  "npu_count": 16,
+  "npu_max_temp_c": 85.0,
+  "npu_throttling_ranks": [7],
+  "hccn_down_links": [],
+  "hccn_packet_drop_links": ["npu4_roce0"]
+}
