@@ -18,7 +18,9 @@ from ascendforge.bench import (
 )
 from ascendforge.bench.mock_server import MockAscendServingServer
 from ascendforge.core.schema import HardwareProfile
+from ascendforge.diagnosis.host_probe import HostEnvSnapshot, collect_live_host_snapshot
 from ascendforge.diagnosis.preflight import AscendPreflightAuditor
+from ascendforge.diagnosis.triage import GhostBugTriagePipeline
 from ascendforge.serving.planner import ServingPlanner, ServingScenarioSpec
 from ascendforge.workflow.orchestrator import AscendForgeOrchestrator
 
@@ -142,15 +144,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_ba.add_argument("--llm-model", default=None, help="LLM model name")
     p_ba.add_argument("--out", default=None, help="Output directory for reports")
 
-    # 11. preflight (zero-NPU static + log pitfall auditor before occupying NPUs)
+    # 11. preflight (zero-NPU static + host OS + log pitfall auditor & auto-fixer)
     p_pf = sub.add_parser(
         "preflight",
-        help="Audit SGLang/vLLM/MindIE launch scripts & logs for known Ascend 910B/910C pitfalls before occupying NPUs",
+        help="Audit & auto-fix SGLang/vLLM/MindIE launch scripts, host OS (IRQ/HCCN/NPU), and logs before occupying NPUs",
     )
     p_pf.add_argument("--script", default=None, help="Path to launch shell script")
     p_pf.add_argument("--log", default=None, help="Optional runtime log file (e.g. decode_1d.log)")
+    p_pf.add_argument("--live-env", action="store_true", help="Probe live Linux Ascend host OS (irqbalance/npu-smi/RAM/shm)")
+    p_pf.add_argument("--env-snapshot", default=None, help="Path to offline HostEnvSnapshot JSON")
+    p_pf.add_argument("--auto-fix", default=None, help="Output path for auto-patched launch script (also emits diff & IRQ script)")
     p_pf.add_argument("--model", default="DeepSeek-V4.1-Flash", help="Model name hint")
     p_pf.add_argument("--context-len", type=int, default=131072, help="Target context length")
+
+    # 12. triage (one-command 15-minute ghost-bug terminator: Pre-Flight + Auto-Fix + Bench + LLM Decomposition)
+    p_tr = sub.add_parser(
+        "triage",
+        help="Unified 15-minute Ascend ghost-bug triage: 3-way Pre-Flight + Auto-Fix + Bench + LLM Root-Cause Dashboard",
+    )
+    p_tr.add_argument("--script", default=None, help="Path to launch shell script")
+    p_tr.add_argument("--log", default=None, help="Optional runtime log file")
+    p_tr.add_argument("--live-env", action="store_true", help="Probe live Linux Ascend host OS")
+    p_tr.add_argument("--env-snapshot", default=None, help="Path to offline HostEnvSnapshot JSON")
+    p_tr.add_argument("--bench-json", default=None, help="Path to existing bench_suite_summary.json")
+    p_tr.add_argument("--mock-bench", action="store_true", help="Run built-in mock SSE + LLM API for instant self-demo")
+    p_tr.add_argument("--sim-baseline", default=None, help="Optional simulation summary JSON")
+    p_tr.add_argument("--llm-base-url", default=None, help="OpenAI-compatible LLM API base URL")
+    p_tr.add_argument("--llm-api-key", default=None, help="LLM API key")
+    p_tr.add_argument("--llm-model", default=None, help="LLM model name")
+    p_tr.add_argument("--model", default="DeepSeek-V4.1-Flash", help="Target model name")
+    p_tr.add_argument("--context-len", type=int, default=131072, help="Target context length")
+    p_tr.add_argument("--no-auto-fix", action="store_true", help="Audit only without emitting patched launch script")
+    p_tr.add_argument("--out", default=".ascendforge/triage_report", help="Output directory for triage dashboard & patches")
 
     return parser
 
@@ -337,14 +362,84 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "preflight":
-        res = AscendPreflightAuditor().audit(
+        host_snap = None
+        if args.env_snapshot:
+            host_snap = HostEnvSnapshot.from_file(args.env_snapshot)
+        elif args.live_env:
+            host_snap = collect_live_host_snapshot()
+
+        auditor = AscendPreflightAuditor()
+        res = auditor.audit(
             launch_script_path=args.script,
             log_path=args.log,
+            host_snapshot=host_snap,
             model_hint=args.model,
             context_len=args.context_len,
         )
+        if args.auto_fix and args.script:
+            res["autofix"] = auditor.auto_fix_launch_script(
+                launch_script_path=args.script,
+                output_fixed_path=args.auto_fix,
+                model_hint=args.model,
+                context_len=args.context_len,
+            )
         _print_json(res)
         return 0
+
+    if args.command == "triage":
+        host_snap = None
+        if args.env_snapshot:
+            host_snap = HostEnvSnapshot.from_file(args.env_snapshot)
+        elif args.live_env:
+            host_snap = collect_live_host_snapshot()
+
+        mock_srv: MockAscendServingServer | None = None
+        llm_base_url = args.llm_base_url
+        bench_data: Any = None
+        out_dir = Path(args.out)
+        try:
+            if args.bench_json:
+                bench_data = json.loads(Path(args.bench_json).read_text(encoding="utf-8"))
+            elif args.mock_bench:
+                mock_srv = MockAscendServingServer(base_ttft_ms=32.0, base_tpot_ms=22.0, contention_tpot_ms_per_req=1.2)
+                mock_url = mock_srv.start()
+                if not llm_base_url:
+                    llm_base_url = f"{mock_url}/v1"
+                bcfg = BenchConfig(
+                    base_url=mock_url,
+                    model=args.model,
+                    input_len=512,
+                    output_len=10,
+                    prefix_hit_rate=0.85,
+                    concurrency_levels=[2, 6, 10],
+                    prompts_per_level=6,
+                    warmup_prompts=1,
+                    target_ttft_ms=6000.0,
+                    target_tpot_ms=20.0,
+                    target_throughput_tok_s=14000.0,
+                )
+                bench_data = ServingBenchmarkRunner(bcfg).run_suite(out_dir / "bench")
+
+            sim_base = json.loads(Path(args.sim_baseline).read_text(encoding="utf-8")) if args.sim_baseline else None
+            llm_cfg = LLMAPIConfig.from_env(base_url=llm_base_url, api_key=args.llm_api_key, model=args.llm_model)
+            pipeline = GhostBugTriagePipeline(llm_cfg)
+            summary = pipeline.run(
+                output_dir=out_dir,
+                launch_script_path=args.script,
+                log_path=args.log,
+                host_snapshot=host_snap,
+                bench_suite=bench_data,
+                sim_baseline=sim_base,
+                model_hint=args.model,
+                context_len=args.context_len,
+                auto_fix=not args.no_auto_fix,
+            )
+            compact = {k: v for k, v in summary.items() if k != "preflight_details"}
+            _print_json(compact)
+            return 0
+        finally:
+            if mock_srv is not None:
+                mock_srv.stop()
 
     return 1
 

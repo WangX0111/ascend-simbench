@@ -9,7 +9,29 @@
 - **宏微双向闭环**：整网仿真 -> 瓶颈诊断与反事实 ROI 排序 -> 一键下钻热点算子生成 `msKPP`/`msOpGen`/`msKL`/`msSanitizer`/`msDebug`/`msTX` 工程 -> 无卡单算子仿真 -> 自动回写整网算子库复仿 Diff。
 - **真机校准飞轮**：支持导入真实 `msprof`（`op_summary.csv` / `trace_view.json`）自动计算 MAPE 并反哺校准系数。
 
-## 快速体验
+## 旗舰主打场景：上线前 1 秒排雷 + 上线后 15 分钟终结性能“鬼故事”
+
+直击昇腾 910B / A3 910C 社区最高频痛点（IRQ 中断风暴撞核、MTP 与 ACLGraph 捕获桶冲突、PD 分离静默 KV 驱逐重算、MoE EP 静默降级 `ALLGATHER`、SLOG 刷屏、HCCS/RoCE 丢包、高温慢节点）：
+
+```bash
+# 1. 上线前 0 卡时三维体检（启动脚本 + 宿主机 OS/IRQ/链路 + 日志）+ 一键自动修复并生成 Unified Diff
+ascendforge preflight \
+    --script scenarios/real_world_a3_pitfalls/bad_launch.sh \
+    --log scenarios/real_world_a3_pitfalls/bad_decode_1d.log \
+    --env-snapshot scenarios/real_world_a3_pitfalls/bad_host_env.json \
+    --auto-fix ./fixed_launch.sh
+# （真实昇腾 Linux 宿主机上直接把 `--env-snapshot ...` 换成 `--live-env`）
+
+# 2. 一键 15 分钟联合排障闭环（三维体检 + 自动修复脚本 + 压测曲线 + LLM API 根因拆解 -> 输出统一 HTML 看板）
+ascendforge triage \
+    --script scenarios/real_world_a3_pitfalls/bad_launch.sh \
+    --log scenarios/real_world_a3_pitfalls/bad_decode_1d.log \
+    --env-snapshot scenarios/real_world_a3_pitfalls/bad_host_env.json \
+    --mock-bench \
+    --out ./triage_demo
+```
+
+## 快速体验（完整工具链）
 
 ```bash
 # 安装（开发模式）
